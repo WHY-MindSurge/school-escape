@@ -72,6 +72,8 @@ namespace SchoolEscape
         public readonly List<PlayerSlot> players = new List<PlayerSlot>();
         private float posTimer;
         private float lobbyWaitTimer;
+        private float helloTimer;
+        private const float JoinWaitTimeout = 15f;
 
         // ----- 局内状态 -----
         public float elapsed;
@@ -607,6 +609,7 @@ namespace SchoolEscape
             UI.ShowLobby();
             UI.RefreshLobby();
             UI.AddChatLineSystem("正在连接主机 " + address + ":" + p + " …");
+            helloTimer = 1f;
             Net.SendToHost(new NetMessage { type = "hello", name = localName });
             UpdateCursor();
         }
@@ -900,12 +903,20 @@ namespace SchoolEscape
                 if (role == NetRole.Client && myId < 0)
                 {
                     lobbyWaitTimer += Time.unscaledDeltaTime;
-                    if (lobbyWaitTimer > 6f)
+                    helloTimer -= Time.unscaledDeltaTime;
+                    if (helloTimer <= 0f)
+                    {
+                        // 每秒重发一次 hello：即使第一次请求丢失或主机当时正忙，也能自动恢复。
+                        helloTimer = 1f;
+                        Net.SendToHost(new NetMessage { type = "hello", name = localName });
+                    }
+                    if (UI != null) UI.SetLobbyConnecting(lobbyWaitTimer, JoinWaitTimeout);
+                    if (lobbyWaitTimer > JoinWaitTimeout)
                     {
                         Net.Stop();
                         role = NetRole.None;
                         EnterMenu();
-                        UI.SetMenuStatus("主机没有响应，请确认 IP、端口和防火墙设置后重试。", UIFactory.Red);
+                        UI.SetMenuStatus("主机没有响应（已重试 " + (int)JoinWaitTimeout + " 秒）：请确认 IP 与端口正确、房主仍在房间大厅且尚未开始游戏，并允许防火墙放行 SchoolEscape.exe（TCP " + port + "）。", UIFactory.Red);
                     }
                 }
                 HandleLobbyChat();
@@ -1132,7 +1143,20 @@ namespace SchoolEscape
                         HostRemoveClient(msg.senderId);
                         break;
                     case "hello":
-                        if (state == AppState.Lobby) HostAcceptClient(msg.senderId, msg.name);
+                        if (state == AppState.Lobby)
+                        {
+                            HostAcceptClient(msg.senderId, msg.name);
+                        }
+                        else
+                        {
+                            // 房主已开始游戏 / 对局已结束时不接受中途加入，但必须明确回应，
+                            // 否则客户端会一直等到超时，只看到“主机没有响应”。
+                            string why = state == AppState.Playing
+                                ? "房主已经开始探索，无法中途加入。请等下一局，或让房主回到主菜单重新创建房间。"
+                                : "房间当前不在大厅状态，请让房主重新创建房间后再加入。";
+                            Net.SendTo(msg.senderId, new NetMessage { type = "reject", senderId = 0, text = why });
+                            Net.Kick(msg.senderId);
+                        }
                         break;
                     case "solve":
                         if (state == AppState.Playing)
@@ -1243,9 +1267,23 @@ namespace SchoolEscape
             }
         }
 
+        private void SendWelcome(int clientId)
+        {
+            Net.SendTo(clientId, new NetMessage
+            {
+                type = "welcome", senderId = 0, name = localName, room = roomName,
+                mode = (int)mode, puzzleId = clientId, players = Ids(), names = Names()
+            });
+        }
+
         private void HostAcceptClient(int clientId, string rawName)
         {
-            if (FindSlot(clientId) != null) return;
+            if (FindSlot(clientId) != null)
+            {
+                // 客户端因重发 hello 再次请求：重复发送 welcome，保证握手一定能完成。
+                SendWelcome(clientId);
+                return;
+            }
             if (players.Count >= LanNetwork.MaxPlayers)
             {
                 Net.SendTo(clientId, new NetMessage { type = "reject", text = "房间已满（最多 " + LanNetwork.MaxPlayers + " 人）。" });
@@ -1254,11 +1292,7 @@ namespace SchoolEscape
             }
             string name = CleanName(rawName, clientId);
             players.Add(new PlayerSlot { id = clientId, name = name, isLocal = false });
-            Net.SendTo(clientId, new NetMessage
-            {
-                type = "welcome", senderId = 0, name = localName, room = roomName,
-                mode = (int)mode, puzzleId = clientId, players = Ids(), names = Names()
-            });
+            SendWelcome(clientId);
             BroadcastLobby();
             string sys = name + " 加入了房间。";
             Net.Broadcast(new NetMessage { type = "system", text = sys });
@@ -1269,6 +1303,7 @@ namespace SchoolEscape
         private void ClientWelcome(NetMessage msg)
         {
             if (role != NetRole.Client) return;
+            bool alreadyWelcomed = myId >= 0 && myId == msg.puzzleId;
             myId = msg.puzzleId;
             roomName = msg.room ?? "";
             mode = (PuzzleMode)msg.mode;
@@ -1276,7 +1311,7 @@ namespace SchoolEscape
             PlayerSlot me = LocalSlot;
             if (me != null) localName = me.name;
             UI.RefreshLobby();
-            UI.AddChatLineSystem("已加入房间，等待房主开始探索…");
+            if (!alreadyWelcomed) UI.AddChatLineSystem("已加入房间，等待房主开始探索…");
         }
 
         private void HostRemoveClient(int id)
@@ -1314,6 +1349,9 @@ namespace SchoolEscape
                 type = "lobby", senderId = 0, name = localName, room = roomName,
                 mode = (int)mode, players = Ids(), names = Names()
             });
+            // 房主自己的大厅界面也要随成员变化刷新（此前只在客户端 welcome/lobby 时刷新，
+            // 导致房主看到的一直是 1 人，误以为同学没有加进来）。
+            if (state == AppState.Lobby && UI != null) UI.RefreshLobby();
         }
 
         private static string CleanName(string s, int fallbackId)

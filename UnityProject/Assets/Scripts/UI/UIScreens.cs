@@ -29,7 +29,8 @@ namespace SchoolEscape
         private Text menuHelp, menuStatus;
 
         // 大厅
-        private Text lobbyTitle, lobbySubtitle, lobbyMembersHeader, lobbyPlayers, lobbyAddress, lobbyInfo, lobbyHint, lobbyModeBtnLabel;
+        private Text lobbyTitle, lobbySubtitle, lobbyMembersHeader, lobbyPlayers, lobbyPlayers2, lobbyPlayers3, lobbyAddress, lobbyInfo, lobbyHint, lobbyModeBtnLabel;
+        private int connectingShownSecond = -1;
         private Button lobbyStartBtn, lobbyModeBtn, lobbyLeaveBtn;
         private Text lobbyWaitLabel;
 
@@ -153,7 +154,7 @@ namespace SchoolEscape
             UIFactory.Label(menuPanel, "放学后的密室", 94, UIFactory.TextMain, TextAnchor.MiddleLeft, 98f, 824f, 900f, 112f, true);
             UIFactory.Label(menuPanel, "校 园 逃 脱", 64, UIFactory.Gold, TextAnchor.MiddleLeft, 104f, 738f, 780f, 82f, true);
             UIFactory.Label(menuPanel, "黄昏的放学铃响过，校门却在身后合上。\n十间教室、一百道谜题，和同学一起找到离开的路。", 24, UIFactory.TextDim, TextAnchor.UpperLeft, 108f, 640f, 780f, 78f);
-            UIFactory.Label(menuPanel, "10 间主题教室  ·  100 道谜题  ·  局域网最多 8 人联机", 21, GameUtil.Hex("B8C7E0"), TextAnchor.MiddleLeft, 108f, 596f, 800f, 32f, true);
+            UIFactory.Label(menuPanel, "10 间主题教室  ·  100 道谜题  ·  局域网最多 " + LanNetwork.MaxPlayers + " 人联机", 21, GameUtil.Hex("B8C7E0"), TextAnchor.MiddleLeft, 108f, 596f, 800f, 32f, true);
 
             UIFactory.Btn(menuPanel, "单人探索", 28, UIFactory.Gold, UIFactory.Ink, 108f, 498f, 380f, 70f, () => g.StartSingleGame());
             UIFactory.Btn(menuPanel, "创建房间", 28, UIFactory.PanelLight, UIFactory.TextMain, 108f, 412f, 380f, 70f, () => g.CreateRoom());
@@ -247,6 +248,23 @@ namespace SchoolEscape
             return s.Trim();
         }
 
+        /// <summary>供自动化联机验收写入主机地址；正常游玩由输入框填写。</summary>
+        public void SetJoinAddress(string address)
+        {
+            if (joinIpInput != null) joinIpInput.text = address ?? "";
+        }
+
+        public void SetJoinPort(int port)
+        {
+            if (joinPortInput != null) joinPortInput.text = port.ToString();
+        }
+
+        /// <summary>供自动化联机验收读取主菜单底部的状态文字。</summary>
+        public string GetMenuStatusText()
+        {
+            return menuStatus != null ? menuStatus.text : "";
+        }
+
         public bool TryReadPort(out int port)
         {
             port = LanNetwork.DefaultPort;
@@ -278,12 +296,14 @@ namespace SchoolEscape
             lobbySubtitle = UIFactory.Label(card, "", 20, UIFactory.TextDim, TextAnchor.MiddleLeft, 40f, 606f, 1120f, 30f);
 
             UIFactory.BoxImg("MembersBg", card, 40f, 150f, 760f, 432f, new Color(0.025f, 0.045f, 0.09f, 0.62f), false, true);
-            lobbyMembersHeader = UIFactory.Label(card, "房间成员  0 / 8", 22, UIFactory.Gold, TextAnchor.MiddleLeft, 62f, 538f, 700f, 32f, true);
+            lobbyMembersHeader = UIFactory.Label(card, "房间成员  0 / " + LanNetwork.MaxPlayers, 22, UIFactory.Gold, TextAnchor.MiddleLeft, 62f, 538f, 700f, 32f, true);
             lobbyPlayers = UIFactory.Label(card, "", 24, UIFactory.TextMain, TextAnchor.UpperLeft, 62f, 166f, 716f, 356f, false, true);
+            lobbyPlayers2 = UIFactory.Label(card, "", 19, UIFactory.TextMain, TextAnchor.UpperLeft, 420f, 166f, 348f, 356f, false, true);
+            lobbyPlayers3 = UIFactory.Label(card, "", 15, UIFactory.TextMain, TextAnchor.UpperLeft, 522f, 166f, 224f, 356f, false, true);
 
             UIFactory.BoxImg("InfoBg", card, 840f, 150f, 400f, 432f, new Color(0.025f, 0.045f, 0.09f, 0.62f), false, true);
             UIFactory.Label(card, "房间信息", 22, UIFactory.Gold, TextAnchor.MiddleLeft, 862f, 538f, 360f, 32f, true);
-            lobbyAddress = UIFactory.Label(card, "", 27, UIFactory.TextMain, TextAnchor.UpperLeft, 862f, 448f, 360f, 88f, true, true);
+            lobbyAddress = UIFactory.Label(card, "", 21, UIFactory.TextMain, TextAnchor.UpperLeft, 862f, 456f, 360f, 80f, true, true);
             lobbyInfo = UIFactory.Label(card, "", 19, UIFactory.TextDim, TextAnchor.UpperLeft, 862f, 300f, 360f, 146f, false, true);
             lobbyHint = UIFactory.Label(card, "", 17, new Color(0.62f, 0.68f, 0.80f), TextAnchor.UpperLeft, 862f, 164f, 360f, 130f, false, true);
 
@@ -317,38 +337,60 @@ namespace SchoolEscape
                 lobbySubtitle.text = "正在向主机发送加入请求，请稍候。";
             }
 
-            // 成员列表
-            var sb = new StringBuilder();
-            if (g.players.Count == 0)
+            // 成员列表：最多 40 人，按人数自动切换 1 / 2 / 3 列排版
+            int n = g.players.Count;
+            int columnCount = n <= 10 ? 1 : (n <= 24 ? 2 : 3);
+            int perCol = Mathf.Max(1, Mathf.CeilToInt(n / (float)columnCount));
+            var cols = new StringBuilder[3];
+            for (int c = 0; c < 3; c++) cols[c] = new StringBuilder();
+            if (n == 0) cols[0].Append("<color=#9FB0CC>正在等待主机回应…</color>");
+            for (int i = 0; i < n; i++)
             {
-                sb.Append("<color=#9FB0CC>正在等待主机回应…</color>");
-            }
-            else
-            {
-                for (int i = 0; i < g.players.Count; i++)
+                PlayerSlot s = g.players[i];
+                int col = Mathf.Min(i / perCol, columnCount - 1);
+                string you = s.isLocal ? (columnCount == 1 ? "  <color=#9FB0CC>（你）</color>" : " <color=#9FB0CC>(你)</color>") : "";
+                if (columnCount == 1)
                 {
-                    PlayerSlot s = g.players[i];
-                    string badge = i == 0
-                        ? "<color=#F4C95D>★ 房主</color>"
-                        : "<color=#7FC8F8>● 同学</color>";
-                    string you = s.isLocal ? "  <color=#9FB0CC>（你）</color>" : "";
-                    sb.Append(badge).Append("   <color=#F2F4F8>").Append(EscapeRich(s.name)).Append("</color>").Append(you);
-                    if (i < g.players.Count - 1) sb.Append("\n");
+                    string longBadge = i == 0 ? "<color=#F4C95D>★ 房主</color>" : "<color=#7FC8F8>● 同学</color>";
+                    cols[col].Append(longBadge).Append("   <color=#F2F4F8>").Append(EscapeRich(s.name)).Append("</color>").Append(you);
                 }
+                else
+                {
+                    string badge = i == 0 ? "<color=#F4C95D>★</color>" : "<color=#7FC8F8>●</color>";
+                    string role = i == 0 ? (columnCount == 2 ? "房主 " : "主 ") : "";
+                    cols[col].Append(badge).Append(role).Append("<color=#F2F4F8>").Append(EscapeRich(s.name)).Append("</color>").Append(you);
+                }
+                if ((i % perCol) != perCol - 1 && i != n - 1) cols[col].Append("\n");
             }
-            lobbyPlayers.text = sb.ToString();
+            int fontSize = columnCount == 1 ? 24 : (columnCount == 2 ? 19 : 15);
+            float[] colX = columnCount == 1 ? new float[] { 62f } : (columnCount == 2 ? new float[] { 62f, 420f } : new float[] { 62f, 292f, 522f });
+            float[] colW = columnCount == 1 ? new float[] { 716f } : (columnCount == 2 ? new float[] { 348f, 348f } : new float[] { 224f, 224f, 224f });
+            Text[] colLabels = { lobbyPlayers, lobbyPlayers2, lobbyPlayers3 };
+            for (int c = 0; c < 3; c++)
+            {
+                bool on = c < columnCount;
+                colLabels[c].gameObject.SetActive(on);
+                if (!on) continue;
+                colLabels[c].fontSize = fontSize;
+                colLabels[c].rectTransform.anchoredPosition = new Vector2(colX[c], 166f);
+                colLabels[c].rectTransform.sizeDelta = new Vector2(colW[c], 356f);
+                colLabels[c].text = cols[c].ToString();
+            }
             lobbyMembersHeader.text = "房间成员  " + g.players.Count + " / " + LanNetwork.MaxPlayers;
 
             // 信息
             string modeText = g.mode == PuzzleMode.Full100 ? "100 题（完整校园）" : "50 题（快速探索）";
             string hostName = g.players.Count > 0 ? g.players[0].name : "—";
+            connectingShownSecond = -1;
             if (host)
             {
                 List<string> addrs = LanNetwork.GetLocalAddresses();
-                lobbyAddress.text = "局域网地址\n<color=#F4C95D>" + EscapeRich(string.Join("  /  ", addrs.ToArray())) + "</color>\n端口：" + g.port;
+                string first = addrs[0];
+                string others = addrs.Count > 1 ? "\n其他网卡：" + EscapeRich(string.Join(" / ", addrs.GetRange(1, addrs.Count - 1).ToArray())) : "";
+                lobbyAddress.text = "局域网地址\n<color=#F4C95D>" + EscapeRich(first) + "</color>\n端口：" + g.port;
                 lobbyInfo.text = "房主：" + EscapeRich(g.localName) + "\n谜题规模：" + modeText + "\n成员：" + g.players.Count + " / " + LanNetwork.MaxPlayers
-                    + "\n\n同一 Wi-Fi 下的同学输入上面的地址即可加入。";
-                lobbyHint.text = "· 规模可在大厅切换，所有成员会同步更新\n· 每间教室先解开 3 题，下一间教室的门才会打开\n· 解开的谜题与进度全房间共享\n· 最多 8 人同房；关卡由房间内的同学共同完成";
+                    + "\n\n同一 Wi-Fi 输入左侧首选 IP 加入" + others;
+                lobbyHint.text = "· 房间上限 " + LanNetwork.MaxPlayers + " 人\n· 上锁房间需要对应必需品（背包 B 可查来源）\n· 解开的谜题与进度全房间共享\n· 若连不上，请允许防火墙放行 TCP " + g.port + " 与 SchoolEscape.exe";
             }
             else if (connected)
             {
@@ -361,7 +403,7 @@ namespace SchoolEscape
             else
             {
                 lobbyAddress.text = EscapeRich(g.connectedAddress) + " : " + g.port;
-                lobbyInfo.text = "正在等待主机的欢迎消息…\n如果长时间没有响应，请检查主机 IP、端口与防火墙。";
+                lobbyInfo.text = "正在等待主机的欢迎消息…\n如果长时间没有响应，请检查主机 IP、端口、房主是否已开始游戏以及防火墙。";
                 lobbyHint.text = "连接建立后，这里会显示主机、谜题规模和房间成员。";
             }
 
@@ -377,6 +419,19 @@ namespace SchoolEscape
             {
                 lobbyWaitLabel.text = connected ? "等待房主开始探索…" : "正在连接主机…";
             }
+        }
+
+        /// <summary>客户端等待房主握手时，每秒刷新一次带排查提示的连接进度。</summary>
+        public void SetLobbyConnecting(float seconds, float timeout)
+        {
+            if (lobbyHint == null) return;
+            int sec = Mathf.FloorToInt(seconds);
+            if (sec == connectingShownSecond) return;
+            connectingShownSecond = sec;
+            lobbyHint.text = "· 正在持续发送加入请求：" + sec + " / " + Mathf.CeilToInt(timeout) + " 秒\n"
+                + "· 请确认房主已建房且仍在大厅（未开始探索）\n"
+                + "· 地址要填房主界面“局域网地址”的首选 IP\n"
+                + "· 连不上时请允许防火墙放行 SchoolEscape.exe / TCP " + g.port;
         }
 
         private static string EscapeRich(string s)

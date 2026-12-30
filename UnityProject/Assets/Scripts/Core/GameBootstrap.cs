@@ -15,7 +15,9 @@ namespace SchoolEscape
             var go = new GameObject("GameManager");
             var gm = go.AddComponent<GameManager>();
             Application.targetFrameRate = 60;
+            Application.runInBackground = true;
             DevSelfTest.TryAttach(gm);
+            LanProbe.TryAttach(gm);
         }
     }
 }

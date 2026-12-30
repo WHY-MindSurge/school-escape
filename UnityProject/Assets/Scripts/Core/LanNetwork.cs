@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -33,7 +34,7 @@ namespace SchoolEscape
     public class LanNetwork : MonoBehaviour
     {
         public const int DefaultPort = 7777;
-        public const int MaxPlayers = 8;
+        public const int MaxPlayers = 40;
 
         private class ClientLink
         {
@@ -338,22 +339,77 @@ namespace SchoolEscape
             LocalId = -1;
         }
 
+        /// <summary>
+        /// 按“真实局域网优先”的顺序返回本机 IPv4 地址：先返回带默认网关的物理网卡地址，
+        /// 再返回其他物理网卡，最后才列出虚拟机 / 容器 / VPN 等虚拟网卡，避免房主把虚拟网卡 IP 报给同学。
+        /// </summary>
         public static List<string> GetLocalAddresses()
         {
-            var result = new List<string>();
+            var primary = new List<string>();
+            var secondary = new List<string>();
+            var virtuals = new List<string>();
             try
             {
-                string host = Dns.GetHostName();
-                IPAddress[] addrs = Dns.GetHostEntry(host).AddressList;
-                for (int i = 0; i < addrs.Length; i++)
+                NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+                for (int i = 0; i < nics.Length; i++)
                 {
-                    if (addrs[i].AddressFamily != AddressFamily.InterNetwork) continue;
-                    string s = addrs[i].ToString();
-                    if (s.StartsWith("169.254.")) continue; // 自动分配的链路本地地址一般不可用
-                    if (!result.Contains(s)) result.Add(s);
+                    NetworkInterface ni = nics[i];
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    string desc = ((ni.Name ?? "") + " " + (ni.Description ?? "")).ToLowerInvariant();
+                    bool virt = desc.Contains("virtual") || desc.Contains("vmware") || desc.Contains("vbox")
+                        || desc.Contains("hyper-v") || desc.Contains("vethernet") || desc.Contains("wsl")
+                        || desc.Contains("docker") || desc.Contains("tap") || desc.Contains("tun")
+                        || desc.Contains("zerotier") || desc.Contains("tailscale") || desc.Contains("wireguard")
+                        || desc.Contains("vpn") || desc.Contains("clash") || desc.Contains("radmin")
+                        || desc.Contains("npcap") || desc.Contains("bluetooth") || desc.Contains("loopback");
+                    bool gateway = false;
+                    try
+                    {
+                        foreach (GatewayIPAddressInformation gw in ni.GetIPProperties().GatewayAddresses)
+                        {
+                            if (gw.Address.AddressFamily == AddressFamily.InterNetwork && !gw.Address.Equals(IPAddress.Any)) { gateway = true; break; }
+                        }
+                    }
+                    catch { }
+                    try
+                    {
+                        foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+                        {
+                            if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                            string s = ua.Address.ToString();
+                            if (s.StartsWith("169.254.") || s.StartsWith("127.")) continue;
+                            if (primary.Contains(s) || secondary.Contains(s) || virtuals.Contains(s)) continue;
+                            if (virt) virtuals.Add(s);
+                            else if (gateway) primary.Add(s);
+                            else secondary.Add(s);
+                        }
+                    }
+                    catch { }
                 }
             }
             catch { }
+
+            if (primary.Count + secondary.Count + virtuals.Count == 0)
+            {
+                try
+                {
+                    IPAddress[] addrs = Dns.GetHostEntry(Dns.GetHostName()).AddressList;
+                    for (int i = 0; i < addrs.Length; i++)
+                    {
+                        if (addrs[i].AddressFamily != AddressFamily.InterNetwork) continue;
+                        string s = addrs[i].ToString();
+                        if (s.StartsWith("169.254.") || s.StartsWith("127.") || secondary.Contains(s)) continue;
+                        secondary.Add(s);
+                    }
+                }
+                catch { }
+            }
+
+            var result = new List<string>();
+            result.AddRange(primary);
+            result.AddRange(secondary);
+            result.AddRange(virtuals);
             if (result.Count == 0) result.Add("127.0.0.1");
             return result;
         }
