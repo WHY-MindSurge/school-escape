@@ -1,0 +1,33 @@
+# Tuanjie / Unity generated folders
+UnityProject/[Ll]ibrary/
+UnityProject/[Tt]emp/
+UnityProject/[Oo]bj/
+UnityProject/[Bb]uild/
+UnityProject/[Bb]uilds/
+UnityProject/[Ll]ogs/
+UnityProject/[Uu]ser[Ss]ettings/
+UnityProject/.codely-cli/
+UnityProject/.codely.packages/
+UnityProject/.vs/
+UnityProject/*.csproj
+UnityProject/*.sln
+
+# local build shadow project, logs and temporary captures
+.tools/
+logs/
+*.log
+*.tmp
+*.user
+*.pidb
+*.booproj
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# OS / editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
