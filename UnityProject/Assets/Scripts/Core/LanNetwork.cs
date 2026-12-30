@@ -27,14 +27,30 @@ namespace SchoolEscape
         public float px, py, pz, yaw;
     }
 
+    [Serializable]
+    public class LanRoomInfo
+    {
+        public string address;
+        public string room;
+        public string host;
+        public int port;
+        public int players;
+        public int maxPlayers;
+        public int mode;
+    }
+
     /// <summary>
     /// 局域网联机：主机内嵌 TCP 服务端（默认端口 7777），所有消息是一行 JSON。
     /// 网络线程只负责收发原始字符串，解析与业务逻辑统一在主线程 Pump() 中执行。
+    /// UDP 7778 只用于自动搜索房间（发现），不承载游戏数据。
     /// </summary>
     public class LanNetwork : MonoBehaviour
     {
         public const int DefaultPort = 7777;
         public const int MaxPlayers = 40;
+        public const int DiscoveryPort = 7778;
+        private const string DiscoveryToken = "SE_DISCOVER_V1";
+        private const string DiscoveryReplyPrefix = "SE_ROOM:";
 
         private class ClientLink
         {
@@ -74,6 +90,207 @@ namespace SchoolEscape
 
         public event Action<NetMessage> MessageReceived;
 
+        // ----- 自动搜索房间（UDP 发现）-----
+        private UdpClient discoveryHostUdp;
+        private Thread discoveryHostThread;
+        private volatile bool discoveryHostRunning;
+        private UdpClient discoveryClientUdp;
+        private Thread discoveryClientThread;
+        private volatile bool discoveryClientRunning;
+        private volatile int discoverySweepPos = 1;
+        private volatile string beaconRoom = "";
+        private volatile string beaconHost = "";
+        private volatile int beaconPlayers;
+        private volatile int beaconMode;
+        private volatile bool beaconOpen;
+        private volatile string discoveryError = "";
+        private readonly ConcurrentDictionary<string, LanRoomInfo> foundRooms = new ConcurrentDictionary<string, LanRoomInfo>();
+
+        public string DiscoveryError { get { return discoveryError; } }
+
+        /// <summary>房主在大厅期间更新自动搜索应答内容；open=false 时不再出现在搜索结果里。</summary>
+        public void UpdateHostBeacon(string room, string hostName, int players, int mode, bool open)
+        {
+            beaconRoom = room ?? "";
+            beaconHost = hostName ?? "";
+            beaconPlayers = players;
+            beaconMode = mode;
+            beaconOpen = open;
+        }
+
+        private void StartHostDiscovery()
+        {
+            StopClientDiscovery();
+            StopHostDiscovery();
+            try
+            {
+                UdpClient udp = new UdpClient();
+                udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, DiscoveryPort));
+                discoveryHostUdp = udp;
+                discoveryHostRunning = true;
+                discoveryHostThread = new Thread(DiscoveryHostLoop) { IsBackground = true, Name = "SE_DiscoverHost" };
+                discoveryHostThread.Start();
+            }
+            catch (Exception e)
+            {
+                discoveryError = "自动搜索服务（UDP " + DiscoveryPort + "）启动失败：" + e.Message;
+                StopHostDiscovery();
+            }
+        }
+
+        private void StopHostDiscovery()
+        {
+            discoveryHostRunning = false;
+            try { if (discoveryHostUdp != null) discoveryHostUdp.Close(); } catch { }
+            discoveryHostUdp = null;
+            discoveryHostThread = null;
+        }
+
+        private void DiscoveryHostLoop()
+        {
+            while (discoveryHostRunning && !stopping)
+            {
+                IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                byte[] data;
+                try { data = discoveryHostUdp.Receive(ref remote); }
+                catch { if (!discoveryHostRunning || stopping) break; continue; }
+                try
+                {
+                    string s = Encoding.UTF8.GetString(data);
+                    if (s != DiscoveryToken || !beaconOpen) continue;
+                    NetMessage reply = new NetMessage
+                    {
+                        type = "discover_reply", senderId = beaconPlayers, name = beaconHost,
+                        room = beaconRoom, puzzleId = Port, mode = beaconMode, text = "open"
+                    };
+                    byte[] outb = Encoding.UTF8.GetBytes(DiscoveryReplyPrefix + JsonUtility.ToJson(reply));
+                    discoveryHostUdp.Send(outb, outb.Length, remote);
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>客户端在菜单里开始自动搜索局域网房间。</summary>
+        public bool BeginDiscovery()
+        {
+            StopClientDiscovery();
+            foundRooms.Clear();
+            discoveryError = "";
+            try
+            {
+                UdpClient udp = new UdpClient();
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
+                udp.EnableBroadcast = true;
+                discoveryClientUdp = udp;
+            }
+            catch (Exception e)
+            {
+                discoveryError = "自动搜索启动失败：" + e.Message;
+                return false;
+            }
+            discoverySweepPos = 1;
+            discoveryClientRunning = true;
+            discoveryClientThread = new Thread(DiscoveryClientLoop) { IsBackground = true, Name = "SE_DiscoverClient" };
+            discoveryClientThread.Start();
+            return true;
+        }
+
+        public void StopDiscovery()
+        {
+            StopClientDiscovery();
+        }
+
+        private void StopClientDiscovery()
+        {
+            discoveryClientRunning = false;
+            try { if (discoveryClientUdp != null) discoveryClientUdp.Close(); } catch { }
+            discoveryClientUdp = null;
+            discoveryClientThread = null;
+        }
+
+        public List<LanRoomInfo> GetDiscoveredRooms()
+        {
+            var list = new List<LanRoomInfo>(foundRooms.Values);
+            list.Sort((a, b) => string.CompareOrdinal((a.room ?? "") + a.address + ":" + a.port, (b.room ?? "") + b.address + ":" + b.port));
+            return list;
+        }
+
+        private void DiscoveryClientLoop()
+        {
+            byte[] query = Encoding.UTF8.GetBytes(DiscoveryToken);
+            DateTime nextSend = DateTime.UtcNow;
+            string primary = null;
+            try
+            {
+                foreach (string s in GetLocalAddresses())
+                {
+                    if (s.StartsWith("127.") || s.StartsWith("169.254.")) continue;
+                    primary = s;
+                    break;
+                }
+            }
+            catch { }
+            while (discoveryClientRunning)
+            {
+                if (DateTime.UtcNow >= nextSend)
+                {
+                    nextSend = DateTime.UtcNow.AddMilliseconds(1300);
+                    // 1) 广播地址（同一 Wi-Fi 下通常立即收到应答）
+                    try { discoveryClientUdp.Send(query, query.Length, new IPEndPoint(IPAddress.Broadcast, DiscoveryPort)); } catch { }
+                    // 2) 本网段定向广播 + 逐地址单播探测：部分 Android / 路由器会过滤广播包，单播更稳。
+                    //    每轮只发 64 个地址，避免阻塞收包；约 1 秒可扫完整个 /24。
+                    if (primary != null)
+                    {
+                        try
+                        {
+                            byte[] pb = IPAddress.Parse(primary).GetAddressBytes();
+                            if (pb.Length == 4)
+                            {
+                                byte[] dir = (byte[])pb.Clone(); dir[3] = 255;
+                                try { discoveryClientUdp.Send(query, query.Length, new IPEndPoint(new IPAddress(dir), DiscoveryPort)); } catch { }
+                                for (int k = 0; k < 64 && discoveryClientRunning; k++)
+                                {
+                                    int host = discoverySweepPos;
+                                    discoverySweepPos = discoverySweepPos >= 254 ? 1 : discoverySweepPos + 1;
+                                    if (host == pb[3]) continue;
+                                    byte[] t = (byte[])pb.Clone(); t[3] = (byte)host;
+                                    try { discoveryClientUdp.Send(query, query.Length, new IPEndPoint(new IPAddress(t), DiscoveryPort)); } catch { }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                try
+                {
+                    if (discoveryClientUdp.Client.Poll(80000, SelectMode.SelectRead))
+                    {
+                        IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                        byte[] data = discoveryClientUdp.Receive(ref remote);
+                        string s = Encoding.UTF8.GetString(data);
+                        if (s.StartsWith(DiscoveryReplyPrefix))
+                        {
+                            NetMessage m = JsonUtility.FromJson<NetMessage>(s.Substring(DiscoveryReplyPrefix.Length));
+                            if (m != null && m.puzzleId >= 1024 && m.puzzleId <= 65535)
+                            {
+                                var info = new LanRoomInfo
+                                {
+                                    address = remote.Address.ToString(), room = m.room ?? "", host = m.name ?? "",
+                                    port = m.puzzleId, players = Mathf.Clamp(m.senderId, 0, MaxPlayers),
+                                    maxPlayers = MaxPlayers, mode = m.mode
+                                };
+                                foundRooms[info.address + ":" + info.port] = info;
+                            }
+                        }
+                    }
+                }
+                catch (SocketException) { }
+                catch (ObjectDisposedException) { break; }
+                catch { }
+            }
+        }
+
         public bool StartHost(int port)
         {
             Stop();
@@ -98,6 +315,7 @@ namespace SchoolEscape
             nextId = 1;
             acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "SE_Accept" };
             acceptThread.Start();
+            StartHostDiscovery();
             return true;
         }
 
@@ -322,6 +540,9 @@ namespace SchoolEscape
         {
             stopping = true;
             Running = false;
+            beaconOpen = false;
+            StopHostDiscovery();
+            StopClientDiscovery();
             try { if (listener != null) listener.Stop(); } catch { }
             listener = null;
             try { if (serverConn != null) serverConn.Close(); } catch { }

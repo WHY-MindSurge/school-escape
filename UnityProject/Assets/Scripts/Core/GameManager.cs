@@ -74,6 +74,10 @@ namespace SchoolEscape
         private float lobbyWaitTimer;
         private float helloTimer;
         private const float JoinWaitTimeout = 15f;
+        private const float AutoSearchSeconds = 7f;
+        private bool autoSearching;
+        private float autoSearchUntil;
+        private float autoSearchUiTimer;
 
         // ----- 局内状态 -----
         public float elapsed;
@@ -502,10 +506,12 @@ namespace SchoolEscape
                 UI.ClearChatInput();
                 UI.ClearChat();
             }
-            if (role == NetRole.Host || role == NetRole.Client)
+            if (Net != null)
             {
-                if (Net != null) Net.Stop();
+                Net.StopDiscovery();
+                if (role == NetRole.Host || role == NetRole.Client) Net.Stop();
             }
+            autoSearching = false;
             ClearAvatars();
             players.Clear();
             role = NetRole.None;
@@ -544,6 +550,7 @@ namespace SchoolEscape
         public void StartSingleGame()
         {
             if (state != AppState.Menu) return;
+            StopAutoSearch(true);
             localName = CleanName(UI.ReadName(), 0);
             UI.SetName(localName);
             role = NetRole.None;
@@ -564,6 +571,7 @@ namespace SchoolEscape
             int p;
             if (!UI.TryReadPort(out p)) { UI.SetMenuStatus("端口无效：请输入 1024–65535 之间的数字。", UIFactory.Red); return; }
             port = p;
+            StopAutoSearch(false);
             if (!Net.StartHost(port))
             {
                 UI.SetMenuStatus(Net.LastError ?? "创建房间失败。", UIFactory.Red);
@@ -571,12 +579,14 @@ namespace SchoolEscape
             }
             role = NetRole.Host;
             myId = 0;
-            roomName = localName + "的房间";
+            string customRoom = CleanRoomName(UI.ReadRoomName());
+            roomName = customRoom.Length > 0 ? customRoom : (localName + "的房间");
             ClearAvatars();
             players.Clear();
             players.Add(new PlayerSlot { id = 0, name = localName, isLocal = true });
             state = AppState.Lobby;
             lobbyWaitTimer = 0f;
+            UpdateHostBeacon();
             UI.ShowLobby();
             UI.RefreshLobby();
             UI.AddChatLineSystem("已创建房间。告诉好友你的局域网地址与端口，等待他们加入。");
@@ -586,12 +596,26 @@ namespace SchoolEscape
         public void JoinRoom()
         {
             if (state != AppState.Menu) return;
-            localName = CleanName(UI.ReadName(), 0);
-            UI.SetName(localName);
             string address = UI.ReadJoinAddress();
             int p;
-            if (string.IsNullOrEmpty(address)) { UI.SetMenuStatus("请先填写主机的局域网 IP（例如 192.168.1.20）。", UIFactory.Red); return; }
-            if (!UI.TryReadPort(out p)) { UI.SetMenuStatus("端口无效：请输入 1024–65535 之间的数字。", UIFactory.Red); return; }
+            if (!UI.TryReadPort(out p)) { localName = CleanName(UI.ReadName(), 0); UI.SetName(localName); UI.SetMenuStatus("端口无效：请输入 1024–65535 之间的数字。", UIFactory.Red); return; }
+            JoinRoomAt(address, p);
+        }
+
+        /// <summary>用手动填写的地址或自动搜索结果里的地址直接加入房间。</summary>
+        public void JoinRoomAt(string address, int p)
+        {
+            if (state != AppState.Menu) return;
+            localName = CleanName(UI.ReadName(), 0);
+            UI.SetName(localName);
+            address = (address ?? "").Trim();
+            if (address.StartsWith("http://")) address = address.Substring(7);
+            if (address.StartsWith("https://")) address = address.Substring(8);
+            int slash = address.IndexOf('/');
+            if (slash >= 0) address = address.Substring(0, slash);
+            if (string.IsNullOrEmpty(address)) { UI.SetMenuStatus("请先填写主机的局域网 IP，或点击「自动搜索房间」。", UIFactory.Red); return; }
+            if (p < 1024 || p > 65535) { UI.SetMenuStatus("端口无效：请输入 1024–65535 之间的数字。", UIFactory.Red); return; }
+            StopAutoSearch(false);
             port = p;
             if (!Net.Join(address, p))
             {
@@ -612,6 +636,81 @@ namespace SchoolEscape
             helloTimer = 1f;
             Net.SendToHost(new NetMessage { type = "hello", name = localName });
             UpdateCursor();
+        }
+
+        // ============================================================
+        // 自动搜索房间
+        // ============================================================
+
+        public void StartAutoSearch()
+        {
+            if (state != AppState.Menu || Net == null) return;
+            if (!Net.BeginDiscovery())
+            {
+                UI.SetMenuStatus(Net.DiscoveryError ?? "自动搜索启动失败。", UIFactory.Red);
+                return;
+            }
+            autoSearching = true;
+            autoSearchUntil = Time.unscaledTime + AutoSearchSeconds;
+            autoSearchUiTimer = 0f;
+            UI.SetAutoSearchState(true, 0, true);
+            UI.ShowDiscoveredRooms(Net.GetDiscoveredRooms());
+            UI.SetMenuStatus("正在自动搜索同一 Wi-Fi 下的房间…\n请确认房主已创建房间并在大厅等待。", UIFactory.TextDim);
+        }
+
+        public void StopAutoSearch(bool stopUdp)
+        {
+            autoSearching = false;
+            if (stopUdp && Net != null) Net.StopDiscovery();
+            if (UI != null) UI.SetAutoSearchState(false, 0, false);
+        }
+
+        private void UpdateAutoSearch()
+        {
+            if (!autoSearching || Net == null || UI == null) return;
+            autoSearchUiTimer -= Time.unscaledDeltaTime;
+            if (autoSearchUiTimer <= 0f)
+            {
+                autoSearchUiTimer = 0.35f;
+                List<LanRoomInfo> rooms = Net.GetDiscoveredRooms();
+                UI.ShowDiscoveredRooms(rooms);
+                UI.SetAutoSearchState(true, rooms.Count, false);
+            }
+            if (Time.unscaledTime >= autoSearchUntil)
+            {
+                autoSearching = false;
+                Net.StopDiscovery();
+                List<LanRoomInfo> rooms = Net.GetDiscoveredRooms();
+                UI.ShowDiscoveredRooms(rooms);
+                UI.SetAutoSearchState(false, rooms.Count, false);
+                UI.SetMenuStatus(rooms.Count > 0
+                    ? "找到 " + rooms.Count + " 个房间：点击下方房间名称即可直接加入。"
+                    : "自动搜索结束：未发现房间。请确认房主已创建房间并仍在大厅、两台设备在同一 Wi-Fi，且已允许防火墙访问。",
+                    rooms.Count > 0 ? UIFactory.Green : UIFactory.TextDim);
+            }
+        }
+
+        public void JoinFoundRoom(LanRoomInfo info)
+        {
+            if (info == null || state != AppState.Menu) return;
+            UI.SetJoinAddress(info.address);
+            UI.SetJoinPort(info.port);
+            JoinRoomAt(info.address, info.port);
+        }
+
+        private void UpdateHostBeacon()
+        {
+            if (Net == null || role != NetRole.Host || !Net.Running) return;
+            Net.UpdateHostBeacon(roomName, localName, players.Count, (int)mode, state == AppState.Lobby);
+        }
+
+        private static string CleanRoomName(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = s.Replace("\n", " ").Replace("\r", " ").Replace("\t", " ").Replace("<", "").Replace(">", "").Replace("|", " ").Trim();
+            while (s.Contains("  ")) s = s.Replace("  ", " ");
+            if (s.Length > 16) s = s.Substring(0, 16).Trim();
+            return s;
         }
 
         public void ToggleMode()
@@ -636,6 +735,7 @@ namespace SchoolEscape
             Net.Broadcast(new NetMessage { type = "start", senderId = 0, mode = (int)mode });
             PrepareRound();
             StartPlaying();
+            UpdateHostBeacon();
         }
 
         private void StartPlaying()
@@ -728,6 +828,58 @@ namespace SchoolEscape
             {
                 Net.Broadcast(new NetMessage { type = "solved", senderId = myId, name = localName, puzzleId = puzzleId });
             }
+        }
+
+        /// <summary>
+        /// 校园拾取请求：客户端先提交给主机，主机校验并生效后再广播给所有人，
+        /// 这样“必需品”和上锁房间的解锁进度在整个房间里是唯一的、共享的。
+        /// </summary>
+        public void RequestPickup(CampusPickup pickup)
+        {
+            if (pickup == null || pickup.taken || string.IsNullOrEmpty(pickup.item)) return;
+            if (state != AppState.Playing) return;
+            if (!string.IsNullOrEmpty(pickup.needItem) && !HasItem(pickup.needItem)) return;
+            string item = pickup.item;
+            if (role == NetRole.Client)
+            {
+                Net.SendToHost(new NetMessage { type = "pickup", senderId = myId, name = localName, text = item });
+                return;
+            }
+            ResolvePickup(item, myId, localName, true);
+            if (role == NetRole.Host)
+            {
+                Net.Broadcast(new NetMessage { type = "pickup", senderId = myId, name = localName, text = item });
+            }
+        }
+
+        private CampusPickup FindPickupByItem(string item)
+        {
+            CampusPickup[] all = UnityEngine.Object.FindObjectsOfType<CampusPickup>();
+            for (int i = 0; i < all.Length; i++)
+                if (all[i] != null && all[i].item == item) return all[i];
+            return null;
+        }
+
+        private bool ResolvePickup(string item, int senderId, string senderName, bool localPicker)
+        {
+            if (state != AppState.Playing || string.IsNullOrEmpty(item)) return false;
+            CampusPickup pickup = FindPickupByItem(item);
+            if (pickup == null || pickup.taken) return false;
+            if (!string.IsNullOrEmpty(pickup.needItem) && !HasItem(pickup.needItem)) return false;
+
+            bool wasNew = !HasItem(item);
+            AddItem(item);
+            pickup.MarkTaken();
+            if (Audio != null) Audio.PlaySolveChime(pickup.transform.position);
+            if (wasNew && UI != null)
+            {
+                NecessityDef d = NecessityCatalog.Find(item);
+                string tail = d != null ? " · " + d.useText : "";
+                string who = localPicker ? "你" : (string.IsNullOrEmpty(senderName) ? "队友" : senderName);
+                UI.ShowToast(who + " 找到了必需品：" + item + tail, GameUtil.Hex(NecessityCatalog.HexOf(item)));
+            }
+            if (UI != null) { UI.RefreshHud(); UI.RefreshMobileBag(); }
+            return true;
         }
 
         private PuzzleDef FindDef(int id)
@@ -923,7 +1075,7 @@ namespace SchoolEscape
             }
             else if (state == AppState.Menu)
             {
-                if (Input.GetKeyDown(KeyCode.Escape)) { /* 菜单无操作 */ }
+                UpdateAutoSearch();
             }
 
             UpdateCursor();
@@ -1173,6 +1325,18 @@ namespace SchoolEscape
                             }
                         }
                         break;
+                    case "pickup":
+                        if (state == AppState.Playing)
+                        {
+                            PlayerSlot ps = FindSlot(msg.senderId);
+                            string pname = ps != null ? ps.name : CleanName(msg.name, msg.senderId);
+                            string item = msg.text ?? "";
+                            if (ResolvePickup(item, msg.senderId, pname, false))
+                            {
+                                Net.Broadcast(new NetMessage { type = "pickup", senderId = msg.senderId, name = pname, text = item });
+                            }
+                        }
+                        break;
                     case "pos":
                         if (state == AppState.Playing)
                         {
@@ -1243,6 +1407,9 @@ namespace SchoolEscape
                         break;
                     case "solved":
                         ApplySolved(msg.puzzleId, msg.senderId, msg.name, false);
+                        break;
+                    case "pickup":
+                        ResolvePickup(msg.text, msg.senderId, msg.name, msg.senderId == myId);
                         break;
                     case "pos":
                         if (state == AppState.Playing) UpdateSlotPosition(msg.senderId, msg.px, msg.py, msg.pz, msg.yaw);
@@ -1351,6 +1518,7 @@ namespace SchoolEscape
             });
             // 房主自己的大厅界面也要随成员变化刷新（此前只在客户端 welcome/lobby 时刷新，
             // 导致房主看到的一直是 1 人，误以为同学没有加进来）。
+            UpdateHostBeacon();
             if (state == AppState.Lobby && UI != null) UI.RefreshLobby();
         }
 

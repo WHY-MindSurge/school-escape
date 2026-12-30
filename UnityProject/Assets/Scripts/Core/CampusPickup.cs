@@ -39,14 +39,15 @@ namespace SchoolEscape
                 g.Audio.PlayError();
                 return;
             }
+            // 联机时由主机统一裁决并广播，保证房间内所有人共享同一份拾取与必需品进度。
+            g.RequestPickup(this);
+        }
+
+        /// <summary>真正把这份必需品标记为已拾取并播放场景动画（主机裁决后由所有客户端一起执行）。</summary>
+        public void MarkTaken()
+        {
+            if (taken) return;
             taken = true;
-            bool wasNew = !g.HasItem(item);
-            g.AddItem(item);
-            if (g.Audio != null) g.Audio.PlaySolveChime(transform.position);
-            NecessityDef d = NecessityCatalog.Find(item);
-            string tail = d != null ? " · " + d.useText : "";
-            if (wasNew && g.UI != null)
-                g.UI.ShowToast("获得必需品：" + item + tail, GameUtil.Hex(NecessityCatalog.HexOf(item)));
             if (lid != null) lid.localEulerAngles = lidOpenEuler;
             if (hideOnPickup != null) for (int i = 0; i < hideOnPickup.Length; i++) if (hideOnPickup[i] != null) hideOnPickup[i].SetActive(false);
             if (showOnPickup != null) for (int i = 0; i < showOnPickup.Length; i++) if (showOnPickup[i] != null) showOnPickup[i].SetActive(true);

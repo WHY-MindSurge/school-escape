@@ -24,9 +24,12 @@ namespace SchoolEscape
         private RectTransform menuPanel, lobbyPanel, hudPanel, endPanel, pausePanel, chatRoot, toastRoot, bannerRoot;
 
         // 主菜单
-        private InputField menuNameInput, joinIpInput, joinPortInput;
-        private Button menuModeBtn;
-        private Text menuHelp, menuStatus;
+        private InputField menuNameInput, menuRoomInput, joinIpInput, joinPortInput;
+        private Button menuModeBtn, menuAutoSearchBtn;
+        private Text menuHelp, menuStatus, menuAutoSearchLabel;
+        private readonly Button[] foundRoomBtns = new Button[4];
+        private readonly Text[] foundRoomTexts = new Text[4];
+        private readonly List<LanRoomInfo> foundRooms = new List<LanRoomInfo>();
 
         // 大厅
         private Text lobbyTitle, lobbySubtitle, lobbyMembersHeader, lobbyPlayers, lobbyPlayers2, lobbyPlayers3, lobbyAddress, lobbyInfo, lobbyHint, lobbyModeBtnLabel;
@@ -164,28 +167,96 @@ namespace SchoolEscape
             UIFactory.Label(menuPanel, "v1.0  ·  Unity 程序化校园  ·  同一 Wi-Fi 直连", 17, new Color(0.62f, 0.68f, 0.80f, 0.9f), TextAnchor.MiddleLeft, 108f, 26f, 700f, 26f);
 
             // 右侧设置面板
-            var settings = UIFactory.Box("Settings", menuPanel, 1180f, 180f, 640f, 720f);
+            var settings = UIFactory.Box("Settings", menuPanel, 1180f, 110f, 640f, 860f);
             UIFactory.Img(settings, new Color(0.055f, 0.08f, 0.14f, 0.88f), UIFactory.Rounded, true, true);
-            UIFactory.BoxImg("SettingsAccent", settings, 36f, 708f, 80f, 5f, UIFactory.Gold, false, false);
+            UIFactory.BoxImg("SettingsAccent", settings, 36f, 842f, 80f, 5f, UIFactory.Gold, false, false);
 
-            UIFactory.Label(settings, "冒险设置", 30, UIFactory.TextMain, TextAnchor.MiddleLeft, 36f, 656f, 560f, 42f, true);
-            UIFactory.Label(settings, "你的名字", 18, UIFactory.TextDim, TextAnchor.MiddleLeft, 36f, 606f, 560f, 28f);
-            menuNameInput = UIFactory.Input(settings, "输入名字（最多 10 个字）", 36f, 546f, 560f, 56f, 24, false, 10);
+            UIFactory.Label(settings, "冒险设置", 30, UIFactory.TextMain, TextAnchor.MiddleLeft, 36f, 790f, 560f, 42f, true);
+            UIFactory.Label(settings, "你的名字", 18, UIFactory.TextDim, TextAnchor.MiddleLeft, 36f, 744f, 560f, 28f);
+            menuNameInput = UIFactory.Input(settings, "输入名字（最多 10 个字）", 36f, 690f, 560f, 52f, 24, false, 10);
             menuNameInput.text = g.localName;
 
-            UIFactory.Label(settings, "谜题规模（房主可在房间大厅切换）", 18, UIFactory.TextDim, TextAnchor.MiddleLeft, 36f, 498f, 560f, 28f);
-            menuModeBtn = UIFactory.Btn(settings, "谜题规模：100 题（完整校园）", 22, UIFactory.PanelLight, UIFactory.TextMain, 36f, 434f, 560f, 58f, () => g.ToggleMode());
+            UIFactory.Label(settings, "房间名称（创建房间时使用，可留空）", 18, UIFactory.TextDim, TextAnchor.MiddleLeft, 36f, 654f, 560f, 28f);
+            menuRoomInput = UIFactory.Input(settings, "给房间起个名字（最多 16 个字）", 36f, 600f, 560f, 52f, 22, false, 16);
 
-            UIFactory.BoxImg("SettingsDivider", settings, 36f, 412f, 560f, 2f, new Color(0.4f, 0.48f, 0.62f, 0.35f), false, false);
+            UIFactory.Label(settings, "谜题规模（房主可在房间大厅切换）", 18, UIFactory.TextDim, TextAnchor.MiddleLeft, 36f, 566f, 560f, 28f);
+            menuModeBtn = UIFactory.Btn(settings, "谜题规模：100 题（完整校园）", 22, UIFactory.PanelLight, UIFactory.TextMain, 36f, 512f, 560f, 52f, () => g.ToggleMode());
 
-            UIFactory.Label(settings, "加入房间  ·  主机地址（局域网 IP）", 18, UIFactory.TextDim, TextAnchor.MiddleLeft, 36f, 372f, 560f, 28f);
-            joinIpInput = UIFactory.Input(settings, "例如 192.168.1.20", 36f, 310f, 370f, 56f, 22, false, 40);
-            joinPortInput = UIFactory.Input(settings, "端口 7777", 422f, 310f, 174f, 56f, 22, true, 5);
+            UIFactory.BoxImg("SettingsDivider", settings, 36f, 496f, 560f, 2f, new Color(0.4f, 0.48f, 0.62f, 0.35f), false, false);
+
+            UIFactory.Label(settings, "加入房间  ·  主机地址（局域网 IP）", 18, UIFactory.TextDim, TextAnchor.MiddleLeft, 36f, 462f, 560f, 28f);
+            joinIpInput = UIFactory.Input(settings, "例如 192.168.1.20", 36f, 404f, 370f, 54f, 22, false, 40);
+            joinPortInput = UIFactory.Input(settings, "端口 7777", 422f, 404f, 174f, 54f, 22, true, 5);
             joinPortInput.text = LanNetwork.DefaultPort.ToString();
 
-            menuHelp = UIFactory.Label(settings, "", 17, UIFactory.TextDim, TextAnchor.UpperLeft, 36f, 234f, 568f, 62f);
-            menuStatus = UIFactory.Label(settings, "", 19, UIFactory.TextDim, TextAnchor.UpperLeft, 36f, 74f, 568f, 140f);
-            UIFactory.Label(settings, "联机走 TCP 局域网直连，不需要外网服务器。\n请确保防火墙允许本程序访问专用网络。", 15, new Color(0.55f, 0.61f, 0.74f), TextAnchor.UpperLeft, 36f, 16f, 568f, 50f);
+            menuAutoSearchBtn = UIFactory.Btn(settings, "自动搜索房间（同一 Wi-Fi）", 21, new Color(0.16f, 0.30f, 0.44f, 0.95f), UIFactory.TextMain, 36f, 340f, 568f, 48f, () => g.StartAutoSearch());
+            menuAutoSearchLabel = menuAutoSearchBtn.GetComponentInChildren<Text>();
+            menuHelp = UIFactory.Label(settings, "", 15, UIFactory.TextDim, TextAnchor.UpperLeft, 36f, 294f, 568f, 42f);
+            for (int i = 0; i < 4; i++)
+            {
+                int idx = i;
+                Button row = UIFactory.Btn(settings, "", 15, UIFactory.PanelLight, UIFactory.TextMain, 36f, 246f - i * 42f, 568f, 36f, () => OnFoundRoomClicked(idx));
+                foundRoomBtns[i] = row;
+                foundRoomTexts[i] = row.GetComponentInChildren<Text>();
+                if (foundRoomTexts[i] != null) foundRoomTexts[i].alignment = TextAnchor.MiddleLeft;
+                row.gameObject.SetActive(false);
+            }
+            menuStatus = UIFactory.Label(settings, "", 16, UIFactory.TextDim, TextAnchor.UpperLeft, 36f, 48f, 568f, 68f);
+            UIFactory.Label(settings, "TCP 直连 + UDP 自动发现，无需外网服务器；请允许防火墙访问本程序。", 14, new Color(0.55f, 0.61f, 0.74f), TextAnchor.MiddleLeft, 36f, 10f, 568f, 28f);
+        }
+
+        private void OnFoundRoomClicked(int idx)
+        {
+            if (g != null && idx >= 0 && idx < foundRooms.Count) g.JoinFoundRoom(foundRooms[idx]);
+        }
+
+        public void SetAutoSearchState(bool searching, int foundCount, bool reset)
+        {
+            if (menuAutoSearchBtn != null) menuAutoSearchBtn.interactable = !searching;
+            if (menuAutoSearchLabel != null)
+                menuAutoSearchLabel.text = searching ? "正在搜索同一 Wi-Fi 下的房间…" : "自动搜索房间（同一 Wi-Fi）";
+            if (reset)
+            {
+                foundRooms.Clear();
+                for (int i = 0; i < 4; i++) if (foundRoomBtns[i] != null) foundRoomBtns[i].gameObject.SetActive(false);
+            }
+        }
+
+        public void ShowDiscoveredRooms(List<LanRoomInfo> rooms)
+        {
+            foundRooms.Clear();
+            if (rooms != null) foundRooms.AddRange(rooms);
+            for (int i = 0; i < 4; i++)
+            {
+                bool on = i < foundRooms.Count;
+                if (foundRoomBtns[i] != null) foundRoomBtns[i].gameObject.SetActive(on);
+                if (on && foundRoomTexts[i] != null)
+                {
+                    LanRoomInfo r = foundRooms[i];
+                    foundRoomTexts[i].text = "  " + TrimText(r.room, 10) + "  ·  " + TrimText(r.host, 8) + "  ·  "
+                        + r.players + "/" + r.maxPlayers + "  ·  " + r.address + ":" + r.port;
+                }
+            }
+            if (foundRooms.Count > 4 && menuStatus != null)
+                menuStatus.text = "发现 " + foundRooms.Count + " 个房间，仅显示前 4 个；可手动填写其余地址加入。";
+        }
+
+        public int GetFoundRoomCount()
+        {
+            return foundRooms.Count;
+        }
+
+        public LanRoomInfo GetFoundRoom(int idx)
+        {
+            return idx >= 0 && idx < foundRooms.Count ? foundRooms[idx] : null;
+        }
+
+        private void ResetDiscoveryUi()
+        {
+            foundRooms.Clear();
+            for (int i = 0; i < 4; i++) if (foundRoomBtns[i] != null) foundRoomBtns[i].gameObject.SetActive(false);
+            if (menuAutoSearchBtn != null) menuAutoSearchBtn.interactable = true;
+            if (menuAutoSearchLabel != null) menuAutoSearchLabel.text = "自动搜索房间（同一 Wi-Fi）";
         }
 
         private void QuitGame()
@@ -208,15 +279,13 @@ namespace SchoolEscape
             }
             if (menuHelp != null)
             {
-                menuHelp.text = "本机局域网地址：" + string.Join(" / ", LanNetwork.GetLocalAddresses())
-                    + "\n同一 Wi-Fi 下的同学填写这个地址即可加入。";
+                menuHelp.text = "本机地址：" + string.Join(" / ", LanNetwork.GetLocalAddresses())
+                    + "\n自动搜索使用 UDP " + LanNetwork.DiscoveryPort + "，手动加入使用 TCP 端口。";
             }
             if (menuStatus != null)
             {
                 menuStatus.color = UIFactory.TextDim;
-                menuStatus.text = g.mode == PuzzleMode.Full100
-                    ? "100 题模式：每间教室 10 道题，10 个区域全部开放进度。\n50 题模式：每间教室保留靠走廊的 5 道题，节奏更快。"
-                    : "50 题模式：每间教室 5 道题，适合 20–30 分钟快速探索。\n每解开 3 道题，下一间教室的门就会打开。";
+                menuStatus.text = "创建房间可自定义房间名；同学可点「自动搜索房间」或手动填 IP 加入。\n同一房间内，解谜、必需品与拾取进度由房主统一同步、全员共享。";
             }
         }
 
@@ -235,6 +304,16 @@ namespace SchoolEscape
         public void SetName(string name)
         {
             if (menuNameInput != null) menuNameInput.text = name;
+        }
+
+        public string ReadRoomName()
+        {
+            return menuRoomInput != null ? menuRoomInput.text : "";
+        }
+
+        public void SetRoomName(string name)
+        {
+            if (menuRoomInput != null) menuRoomInput.text = name ?? "";
         }
 
         public string ReadJoinAddress()
@@ -324,7 +403,7 @@ namespace SchoolEscape
             if (host)
             {
                 lobbyTitle.text = "房间大厅";
-                lobbySubtitle.text = "等待同学加入；由房主点击「开始探索」开启校园。";
+                lobbySubtitle.text = "房间「" + EscapeRich(string.IsNullOrEmpty(g.roomName) ? "未命名" : g.roomName) + "」 · 等待同学加入；由房主点击「开始探索」开启校园。";
             }
             else if (connected)
             {
@@ -387,18 +466,19 @@ namespace SchoolEscape
                 List<string> addrs = LanNetwork.GetLocalAddresses();
                 string first = addrs[0];
                 string others = addrs.Count > 1 ? "\n其他网卡：" + EscapeRich(string.Join(" / ", addrs.GetRange(1, addrs.Count - 1).ToArray())) : "";
-                lobbyAddress.text = "局域网地址\n<color=#F4C95D>" + EscapeRich(first) + "</color>\n端口：" + g.port;
+                lobbyAddress.text = "房间：" + EscapeRich(string.IsNullOrEmpty(g.roomName) ? "未命名" : g.roomName)
+                    + "\n<color=#F4C95D>" + EscapeRich(first) + "</color> : " + g.port;
                 lobbyInfo.text = "房主：" + EscapeRich(g.localName) + "\n谜题规模：" + modeText + "\n成员：" + g.players.Count + " / " + LanNetwork.MaxPlayers
                     + "\n\n同一 Wi-Fi 输入左侧首选 IP 加入" + others;
-                lobbyHint.text = "· 房间上限 " + LanNetwork.MaxPlayers + " 人\n· 上锁房间需要对应必需品（背包 B 可查来源）\n· 解开的谜题与进度全房间共享\n· 若连不上，请允许防火墙放行 TCP " + g.port + " 与 SchoolEscape.exe";
+                lobbyHint.text = "· 上限 " + LanNetwork.MaxPlayers + " 人 · 自动搜索已开启\n· 上锁房间需要对应必需品（背包 B 查来源）\n· 解谜、必需品、拾取进度全房间共享\n· 若连不上，请允许防火墙放行 TCP " + g.port + " 与 UDP " + LanNetwork.DiscoveryPort;
             }
             else if (connected)
             {
                 string room = string.IsNullOrEmpty(g.roomName) ? "房间" : g.roomName;
                 lobbyAddress.text = EscapeRich(room) + "\n<color=#F4C95D>" + EscapeRich(g.connectedAddress) + " : " + g.port + "</color>";
                 lobbyInfo.text = "主机：" + EscapeRich(hostName) + "\n谜题规模：" + modeText + "\n成员：" + g.players.Count + " / " + LanNetwork.MaxPlayers
-                    + "\n\n谜题进度由房主统一同步，请等待开始。";
-                lobbyHint.text = "· 开始后与单人模式操作一致\n· 解开的谜题会同步给所有同学\n· 队友的位置与名字会显示在场景中\n· 房主离开后房间会关闭";
+                    + "\n\n谜题、必需品与拾取进度由房主统一同步，全房间共享。";
+                lobbyHint.text = "· 开始后与单人模式操作一致\n· 解谜、必需品与拾取进度全房间共享\n· 队友位置与名字显示在场景中\n· 房主离开后房间会关闭";
             }
             else
             {
@@ -1212,6 +1292,7 @@ namespace SchoolEscape
             CloseMobileBag();
             ClearToasts();
             HideBanner();
+            ResetDiscoveryUi();
             if (touchRootGo != null) touchRootGo.SetActive(false);
             if (letterboxBg != null) letterboxBg.enabled = true;
             menuPanel.gameObject.SetActive(true);
